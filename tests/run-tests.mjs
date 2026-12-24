@@ -64,12 +64,33 @@ async function testMultiHarnessInstallAndBrokenLinkRecovery() {
       );
     } catch {}
 
+    // Simulate legacy v1.0.0 relay-kit duplicate in ~/.agents/skills + an unrelated user skill that MUST be preserved
+    fs.mkdirSync(path.join(fakeHome, ".agents", "skills", "mb"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".agents", "skills", "mb", ".relay-kit.json"),
+      JSON.stringify({ package: "relay-kit", version: "1.0.0" }),
+      "utf8"
+    );
+    fs.mkdirSync(path.join(fakeHome, ".agents", "skills", "unrelated-skill"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(fakeHome, ".agents", "skills", "unrelated-skill", "SKILL.md"),
+      "# Keep me\n",
+      "utf8"
+    );
+
     const installRes = installTargets({
       homeDir: fakeHome,
       targets: ["antigravity", "dsh", "zcode", "pi", "claude", "codex"],
     });
     assert.equal(installRes.ok, true);
     assert.equal(installRes.installed.length, 6);
+    assert.ok(fs.existsSync(path.join(fakeHome, ".codex", "skills", "mb", "SKILL.md")));
+    assert.ok(!fs.existsSync(path.join(fakeHome, ".agents", "skills", "mb")));
+    assert.ok(
+      fs.existsSync(path.join(fakeHome, ".agents", "skills", "unrelated-skill", "SKILL.md"))
+    );
 
     const doc = doctorTargets({ homeDir: fakeHome });
     assert.equal(doc.ok, true, `Doctor failed: ${JSON.stringify(doc, null, 2)}`);

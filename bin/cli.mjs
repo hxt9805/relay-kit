@@ -8,7 +8,7 @@
  *   - zcode       (~/.zcode/skills/{mb,game-kit})
  *   - pi          (~/.pi/agent/skills/{mb,game-kit} + ~/.pi/agent/extensions/memory-bank.ts)
  *   - claude      (~/.claude/skills/{mb,game-kit} + non-destructive ~/.claude/settings.json SessionStart hook)
- *   - codex       (~/.agents/skills/{mb,game-kit} — discovered natively by Codex CLI/App)
+ *   - codex       (~/.codex/skills/{mb,game-kit} — official $CODEX_HOME/skills; avoids Antigravity ~/.agents/skills duplicate)
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -173,13 +173,33 @@ function detectAvailableTargets(homeDir) {
   if (fs.existsSync(path.join(homeDir, ".zcode"))) detected.push("zcode");
   if (fs.existsSync(path.join(homeDir, ".pi"))) detected.push("pi");
   if (fs.existsSync(path.join(homeDir, ".claude"))) detected.push("claude");
-  if (
-    fs.existsSync(path.join(homeDir, ".codex")) ||
-    fs.existsSync(path.join(homeDir, ".agents"))
-  ) {
+  if (fs.existsSync(path.join(homeDir, ".codex"))) {
     detected.push("codex");
   }
   return detected;
+}
+
+function isRelayKitManagedDir(dirPath) {
+  const stampPath = path.join(dirPath, STAMP_NAME);
+  if (!fs.existsSync(stampPath)) return false;
+  try {
+    const j = JSON.parse(fs.readFileSync(stampPath, "utf8"));
+    return j?.package === "relay-kit";
+  } catch {
+    return false;
+  }
+}
+
+function cleanupLegacyAgentsDuplicate(homeDir) {
+  const cleaned = [];
+  for (const s of ["mb", "game-kit"]) {
+    const legacyDir = path.join(homeDir, ".agents", "skills", s);
+    if (isRelayKitManagedDir(legacyDir)) {
+      safeRemoveEntry(legacyDir);
+      cleaned.push(legacyDir);
+    }
+  }
+  return cleaned;
 }
 
 function resolveRequestedTargets(rawTargets, homeDir) {
@@ -262,17 +282,21 @@ export function installTargets({ homeDir, targets }) {
       mergeClaudeSessionStartHook(claudeDir, hookScript);
       report.push({ target, status: "installed", path: skillsDir, hookConfigured: true });
     } else if (target === "codex") {
-      const dir = path.join(homeDir, ".agents", "skills");
+      const dir = path.join(homeDir, ".codex", "skills");
       installGlobalSkillsPair(dir);
       report.push({ target, status: "installed", path: dir });
     }
   }
+
+  // Clean up v1.0.0 relay-kit-managed ~/.agents/skills/{mb,game-kit} so Antigravity does not show duplicate global entries
+  const cleanedLegacy = cleanupLegacyAgentsDuplicate(homeDir);
 
   return {
     ok: true,
     version: PKG.version,
     homeDir,
     installed: report,
+    ...(cleanedLegacy.length > 0 ? { cleanedLegacyDuplicates: cleanedLegacy } : {}),
   };
 }
 
@@ -326,17 +350,28 @@ export function doctorTargets({ homeDir }) {
       sessionStartHook: hookOk,
     });
   }
-  if (
-    fs.existsSync(path.join(homeDir, ".codex")) ||
-    fs.existsSync(path.join(homeDir, ".agents"))
-  ) {
-    checkPair("codex", path.join(homeDir, ".agents", "skills"));
+  if (fs.existsSync(path.join(homeDir, ".codex"))) {
+    checkPair("codex", path.join(homeDir, ".codex", "skills"));
   }
 
+  const agyInstalled = fs.existsSync(
+    path.join(homeDir, ".gemini", "config", "plugins", "memory-bank", "skills", "mb", "SKILL.md")
+  );
+  const duplicateInAgents =
+    agyInstalled &&
+    (fs.existsSync(path.join(homeDir, ".agents", "skills", "mb", "SKILL.md")) ||
+      fs.existsSync(path.join(homeDir, ".agents", "skills", "game-kit", "SKILL.md")));
+
   return {
-    ok: checks.length > 0 && checks.every((c) => c.healthy),
+    ok: checks.length > 0 && checks.every((c) => c.healthy) && !duplicateInAgents,
     version: PKG.version,
     homeDir,
+    ...(duplicateInAgents
+      ? {
+          duplicateWarning:
+            "Both ~/.gemini/config/plugins/memory-bank and ~/.agents/skills contain mb/game-kit, causing duplicate slash entries in Antigravity.",
+        }
+      : {}),
     checks,
   };
 }
@@ -392,12 +427,13 @@ export function uninstallTargets({ homeDir, targets }) {
       }
     } else if (t === "codex") {
       for (const s of ["mb", "game-kit"]) {
-        const p = path.join(homeDir, ".agents", "skills", s);
+        const p = path.join(homeDir, ".codex", "skills", s);
         if (pathExistsOrBrokenLink(p)) {
           safeRemoveEntry(p);
           removed.push(p);
         }
       }
+      removed.push(...cleanupLegacyAgentsDuplicate(homeDir));
     }
   }
   return { ok: true, homeDir, removed };

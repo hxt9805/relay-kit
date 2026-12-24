@@ -41,7 +41,7 @@ npx --yes github:hxt9805/relay-kit install
 npx --yes github:hxt9805/relay-kit install
 ```
 
-自动检测并装入本机已安装的 **Antigravity / DeepSeek Harness (`~/.dsh`) / ZCode (`~/.zcode`) / Pi Agent (`~/.pi`) / Claude Code (`~/.claude`) / Codex (`~/.agents/skills`)**：
+自动检测并装入本机已安装的 **Antigravity / DeepSeek Harness (`~/.dsh`) / ZCode (`~/.zcode`) / Pi Agent (`~/.pi`) / Claude Code (`~/.claude`) / Codex (`~/.codex/skills`)**：
 - **实体自包含文件安装**：不依赖脆弱的本地目录软链，随便清理临时目录也永不断链；
 - **非破坏性 Hook 合并**：仅对开启了 `memory-bank` 的项目做零轮次 L0 状态卡开场注入，绝不覆盖现有的其他插件钩子。
 

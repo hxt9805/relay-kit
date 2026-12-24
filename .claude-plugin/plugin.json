@@ -1,6 +1,6 @@
 {
   "name": "relay-kit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Cross-agent O(1) anti-bloat Memory Bank (/mb) and on-demand Dual-Window Game Studio workflow (/game-kit).",
   "author": {
     "name": "hxt9805"

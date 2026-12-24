@@ -1,7 +1,7 @@
 {
   "name": "memory-bank",
   "displayName": "Memory Bank & Relay Kit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Cross-project O(1) anti-bloat Memory Bank (/mb) and on-demand Game Studio dual-window workflow bootstrapper (/game-kit).",
   "suggestedPrompts": [
     "/mb status",
