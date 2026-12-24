@@ -1,0 +1,29 @@
+{
+  "name": "relay-kit",
+  "version": "1.0.0",
+  "description": "Cross-agent O(1) anti-bloat Memory Bank (/mb) and on-demand Dual-Window Game Studio workflow (/game-kit).",
+  "author": {
+    "name": "hxt9805"
+  },
+  "license": "MIT",
+  "keywords": [
+    "memory-bank",
+    "game-dev",
+    "workflow",
+    "session-handoff",
+    "codex-cli",
+    "codex-app"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Relay Kit",
+    "shortDescription": "O(1) anti-bloat Memory Bank (/mb) and Game Studio workflow (/game-kit).",
+    "longDescription": "Provides an O(1) <=80-line L0 project Memory Bank (/mb) and an on-demand Dual-Window Game Director / Relay / Dev workflow (/game-kit) portable across Antigravity, DeepSeek Harness, ZCode, Pi Agent, Claude Code, and Codex.",
+    "developerName": "hxt9805",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ]
+  }
+}

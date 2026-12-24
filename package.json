@@ -1,0 +1,44 @@
+{
+  "name": "relay-kit",
+  "version": "1.0.0",
+  "description": "Cross-agent O(1) anti-bloat Memory Bank (/mb) and Dual-Window Game Studio workflow (/game-kit) for Antigravity, DeepSeek Harness, ZCode, Pi Agent, Claude Code, and Codex.",
+  "type": "module",
+  "license": "MIT",
+  "author": "hxt9805",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hxt9805/relay-kit.git"
+  },
+  "homepage": "https://github.com/hxt9805/relay-kit#readme",
+  "bin": {
+    "relay-kit": "./bin/cli.mjs"
+  },
+  "files": [
+    "bin",
+    "skills",
+    "adapters",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node ./tests/run-tests.mjs",
+    "install-all": "node ./bin/cli.mjs install",
+    "doctor": "node ./bin/cli.mjs doctor"
+  },
+  "keywords": [
+    "agent-skills",
+    "memory-bank",
+    "game-dev",
+    "godot",
+    "unity",
+    "antigravity",
+    "claude-code",
+    "codex",
+    "deepseek-harness",
+    "pi-agent",
+    "zcode"
+  ]
+}

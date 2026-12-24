@@ -1,0 +1,11 @@
+{
+  "memory-bank-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node -e \"const fs=require('fs'),p=require('path'),os=require('os'),u=require('url'),e=process.env,h=os.homedir();for(const d of[e.AGY_PLUGIN_ROOT,e.PLUGIN_ROOT,e.GEMINI_HOME&&p.join(e.GEMINI_HOME,'config','plugins','memory-bank'),p.join(h,'.gemini','config','plugins','memory-bank')]){if(d){const s=p.resolve(d,'skills','mb','scripts','session-start.mjs');if(fs.existsSync(s)){process.argv.push('--format','agy');import(u.pathToFileURL(s).href).catch(()=>process.stdout.write('{}\\n'));return;}}}process.stdout.write('{}\\n');\"",
+        "timeout": 5
+      }
+    ]
+  }
+}
