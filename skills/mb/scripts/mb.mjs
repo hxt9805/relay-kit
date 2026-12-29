@@ -123,12 +123,40 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function safeRealpath(p) {
+  try {
+    return typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
+  } catch {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  }
+}
+
+function resolveProjectDir(rawCwd) {
+  if (rawCwd === undefined) return path.resolve(process.cwd());
+  if (typeof rawCwd !== "string" || !rawCwd.trim()) {
+    throw new Error("--cwd requires a non-empty directory path");
+  }
+  return path.resolve(rawCwd);
+}
+
 export function detectPreset(projectDir) {
   const has = (rel) => fs.existsSync(path.join(projectDir, rel));
+  let hasUproject = false;
+  try {
+    hasUproject =
+      fs.existsSync(projectDir) &&
+      fs.readdirSync(projectDir).some((f) => /\.uproject$/i.test(f));
+  } catch {}
   if (
     has("project.godot") ||
     has("ProjectSettings/ProjectVersion.txt") ||
-    fs.readdirSync(projectDir).some((f) => f.endsWith(".uproject"))
+    hasUproject
   ) {
     return "game";
   }
@@ -215,7 +243,7 @@ export function upsertMarkedBlock(existingText, newBlock, startMarker, endMarker
     return `${newBlock}\n`;
   }
   const sIdx = existingText.indexOf(startMarker);
-  const eIdx = existingText.indexOf(endMarker);
+  const eIdx = sIdx !== -1 ? existingText.indexOf(endMarker, sIdx) : -1;
   if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
     const before = existingText.slice(0, sIdx);
     const after = existingText.slice(eIdx + endMarker.length);
@@ -239,7 +267,7 @@ export function ensureClaudeBridge(projectDir) {
 }
 
 export function enableMemoryBank(options = {}) {
-  const projectDir = path.resolve(options.cwd || process.cwd());
+  const projectDir = resolveProjectDir(options.cwd);
   const mbDir = path.join(projectDir, "memory-bank");
   const archiveDir = path.join(mbDir, "archive");
   const configPath = path.join(mbDir, ".config.json");
@@ -260,23 +288,35 @@ export function enableMemoryBank(options = {}) {
   }
 
   const preset =
-    options.preset ||
-    existingConfig?.preset ||
-    detectPreset(projectDir);
+    options.preset !== undefined
+      ? String(options.preset ?? "").trim()
+      : existingConfig?.preset || detectPreset(projectDir);
   if (!PRESET_TOPICS[preset]) {
     throw new Error(
-      `Unsupported preset "${preset}". Choose from: ${Object.keys(PRESET_TOPICS).join(", ")}`
+      `Unsupported preset "${options.preset ?? preset}". Choose from: ${Object.keys(PRESET_TOPICS).join(", ")}`
     );
   }
 
+  if (
+    options.projectName !== undefined &&
+    (typeof options.projectName !== "string" || !options.projectName.trim())
+  ) {
+    throw new Error("--name requires a non-empty project name");
+  }
+
   const projectName =
-    options.projectName ||
-    existingConfig?.projectName ||
-    path.basename(projectDir);
+    options.projectName !== undefined
+      ? options.projectName.trim()
+      : existingConfig?.projectName || path.basename(projectDir);
+
+  const enabled =
+    options.preserveDisabled && existingConfig?.enabled === false
+      ? false
+      : true;
 
   const config = {
     schemaVersion: 1,
-    enabled: true,
+    enabled,
     preset,
     projectName,
     activeContextMaxLines: Number(existingConfig?.activeContextMaxLines) || 80,
@@ -350,7 +390,7 @@ export function enableMemoryBank(options = {}) {
 }
 
 export function disableMemoryBank(options = {}) {
-  const projectDir = path.resolve(options.cwd || process.cwd());
+  const projectDir = resolveProjectDir(options.cwd);
   const configPath = path.join(projectDir, "memory-bank", ".config.json");
   if (!fs.existsSync(configPath)) {
     return { projectDir, changed: false, reason: "memory-bank/.config.json not found" };
@@ -363,7 +403,7 @@ export function disableMemoryBank(options = {}) {
 }
 
 export function getMemoryBankStatus(options = {}) {
-  const projectDir = path.resolve(options.cwd || process.cwd());
+  const projectDir = resolveProjectDir(options.cwd);
   const mbDir = path.join(projectDir, "memory-bank");
   const configPath = path.join(mbDir, ".config.json");
   const activePath = path.join(mbDir, "ACTIVE_CONTEXT.md");
@@ -388,7 +428,11 @@ export function getMemoryBankStatus(options = {}) {
   if (fs.existsSync(relayPath)) {
     const relayText = fs.readFileSync(relayPath, "utf8");
     relayLines = relayText.replace(/\r?\n$/, "").split(/\r?\n/).length;
-    if (/status:\s*ACTIVE/i.test(relayText)) {
+    if (
+      /(?:^|\r?\n)[ \t]*(?:[-*>][ \t]*)?(?:(?:\*\*status\*\*|`status`|\*status\*|status)[ \t]*[:：]|\*\*status[ \t]*[:：]\*\*|`status[ \t]*[:：]`)[ \t]*(?:ACTIVE|`ACTIVE`|``ACTIVE``|\*\*ACTIVE\*\*|\*ACTIVE\*|\*\*`ACTIVE`\*\*|`\*\*ACTIVE\*\*`)[ \t]*(?=\r?\n|$)/i.test(
+        relayText
+      )
+    ) {
       relayStatus = "ACTIVE";
     } else {
       relayStatus = "CLEAR";
@@ -492,10 +536,10 @@ function resolveHookWorkspace(payload, explicitCwd) {
 
   const home = path.resolve(os.homedir()).toLowerCase();
   for (const raw of candidates) {
-    const clean = raw.startsWith("file:///")
-      ? fileURLToPath(raw)
-      : raw;
     try {
+      const clean = raw.startsWith("file:///")
+        ? fileURLToPath(raw)
+        : raw;
       const resolved = path.resolve(clean);
       if (
         fs.existsSync(resolved) &&
@@ -596,18 +640,29 @@ function emitHookOutput(format, messageText) {
   return `${messageText}\n`;
 }
 
+const MB_BOOLEAN_FLAGS = new Set(["strict", "no-claude-bridge"]);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token.startsWith("--")) {
-      const key = token.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
-        args[key] = true;
+      const raw = token.slice(2);
+      const eqIdx = raw.indexOf("=");
+      if (eqIdx !== -1) {
+        const key = raw.slice(0, eqIdx);
+        const val = raw.slice(eqIdx + 1);
+        args[key] = MB_BOOLEAN_FLAGS.has(key) ? val !== "false" && val !== "0" : val;
+      } else if (MB_BOOLEAN_FLAGS.has(raw)) {
+        args[raw] = true;
       } else {
-        args[key] = next;
-        i++;
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--")) {
+          args[raw] = true;
+        } else {
+          args[raw] = next;
+          i++;
+        }
       }
     } else {
       args._.push(token);
@@ -619,6 +674,28 @@ function parseArgs(argv) {
 async function cli() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = (args._[0] || "status").toLowerCase();
+  if (args.cwd !== undefined) {
+    if (args.cwd === true || typeof args.cwd !== "string" || !args.cwd.trim()) {
+      throw new Error("--cwd requires a non-empty directory path");
+    }
+  }
+  if (args.preset !== undefined) {
+    if (args.preset === true || typeof args.preset !== "string" || !args.preset.trim()) {
+      throw new Error(
+        `--preset requires a non-empty value. Choose from: ${Object.keys(PRESET_TOPICS).join(", ")}`
+      );
+    }
+  }
+  if (args.name !== undefined) {
+    if (args.name === true || typeof args.name !== "string" || !args.name.trim()) {
+      throw new Error("--name requires a non-empty project name");
+    }
+  }
+  if (args.format !== undefined) {
+    if (args.format === true || typeof args.format !== "string" || !args.format.trim()) {
+      throw new Error("--format requires a non-empty value (agy|claude|text)");
+    }
+  }
 
   if (cmd === "session-start") {
     const out = await runSessionStart({
@@ -681,8 +758,11 @@ async function cli() {
 }
 
 const isMain =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) &&
+  safeRealpath(process.argv[1]) === safeRealpath(fileURLToPath(import.meta.url));
 if (isMain) {
-  cli();
+  cli().catch((err) => {
+    console.error(err?.message || String(err));
+    process.exitCode = 1;
+  });
 }

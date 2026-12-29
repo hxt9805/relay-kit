@@ -43,6 +43,29 @@ function pathExistsOrBrokenLink(p) {
   }
 }
 
+function isSymlinkEntry(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isBrokenLink(p) {
+  try {
+    const st = fs.lstatSync(p);
+    return st.isSymbolicLink() && !fs.existsSync(p);
+  } catch {
+    return false;
+  }
+}
+
+function assertNonEmptyHomeDir(homeDir) {
+  if (typeof homeDir !== "string" || !homeDir.trim()) {
+    throw new Error("--home requires a non-empty directory path");
+  }
+}
+
 function safeRemoveEntry(targetPath) {
   try {
     const st = fs.lstatSync(targetPath);
@@ -91,6 +114,9 @@ function copyDirClean(src, dest, versionStamp = true) {
 }
 
 function installGlobalSkillsPair(skillsContainerDir) {
+  if (isBrokenLink(skillsContainerDir)) {
+    safeRemoveEntry(skillsContainerDir);
+  }
   fs.mkdirSync(skillsContainerDir, { recursive: true });
   copyDirClean(
     path.join(REPO_ROOT, "skills", "mb"),
@@ -202,16 +228,40 @@ function cleanupLegacyAgentsDuplicate(homeDir) {
   return cleaned;
 }
 
+function safeRealpath(p) {
+  try {
+    return typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
+  } catch {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  }
+}
+
 function resolveRequestedTargets(rawTargets, homeDir) {
-  if (!rawTargets || rawTargets === "auto") {
+  if (rawTargets === undefined) {
     const det = detectAvailableTargets(homeDir);
     return det.length > 0 ? det : ["codex"];
   }
-  if (rawTargets === "all") {
+  if (typeof rawTargets !== "string" || !rawTargets.trim()) {
+    throw new Error(
+      `--targets requires a non-empty value. Supported: ${ALL_TARGETS.join(", ")} (or "all" / "auto")`
+    );
+  }
+  const normalized = rawTargets.trim().toLowerCase();
+  if (normalized === "auto") {
+    const det = detectAvailableTargets(homeDir);
+    return det.length > 0 ? det : ["codex"];
+  }
+  if (normalized === "all") {
     return [...ALL_TARGETS];
   }
   const out = new Set();
-  for (const part of String(rawTargets).split(",")) {
+  for (const part of rawTargets.split(",")) {
     const key = part.trim().toLowerCase();
     if (!key) continue;
     const mapped = TARGET_ALIASES[key];
@@ -222,36 +272,56 @@ function resolveRequestedTargets(rawTargets, homeDir) {
     }
     out.add(mapped);
   }
+  if (out.size === 0) {
+    throw new Error(
+      `--targets resolved to no valid targets. Supported: ${ALL_TARGETS.join(", ")} (or "all" / "auto")`
+    );
+  }
   return [...out];
 }
 
 export function installTargets({ homeDir, targets }) {
+  assertNonEmptyHomeDir(homeDir);
   const report = [];
 
   for (const target of targets) {
     if (target === "antigravity") {
       const pluginDir = path.join(homeDir, ".gemini", "config", "plugins", "memory-bank");
+      if (isSymlinkEntry(pluginDir)) {
+        safeRemoveEntry(pluginDir);
+      }
       fs.mkdirSync(pluginDir, { recursive: true });
+      const pluginJsonDest = path.join(pluginDir, "plugin.json");
+      const hooksJsonDest = path.join(pluginDir, "hooks.json");
+      if (isSymlinkEntry(pluginJsonDest)) safeRemoveEntry(pluginJsonDest);
+      if (isSymlinkEntry(hooksJsonDest)) safeRemoveEntry(hooksJsonDest);
       fs.copyFileSync(
         path.join(REPO_ROOT, "adapters", "antigravity", "plugin.json"),
-        path.join(pluginDir, "plugin.json")
+        pluginJsonDest
       );
       fs.copyFileSync(
         path.join(REPO_ROOT, "adapters", "antigravity", "hooks.json"),
-        path.join(pluginDir, "hooks.json")
+        hooksJsonDest
       );
-      installGlobalSkillsPair(path.join(pluginDir, "skills"));
+      const pluginSkillsDir = path.join(pluginDir, "skills");
+      if (isSymlinkEntry(pluginSkillsDir)) safeRemoveEntry(pluginSkillsDir);
+      installGlobalSkillsPair(pluginSkillsDir);
 
       // Legacy-compatible forwarding entrypoint at <plugin>/scripts/session-start.mjs
       const legacyScriptsDir = path.join(pluginDir, "scripts");
+      if (isSymlinkEntry(legacyScriptsDir)) safeRemoveEntry(legacyScriptsDir);
       fs.mkdirSync(legacyScriptsDir, { recursive: true });
+      const legacySessionStart = path.join(legacyScriptsDir, "session-start.mjs");
+      if (isSymlinkEntry(legacySessionStart)) safeRemoveEntry(legacySessionStart);
       fs.writeFileSync(
-        path.join(legacyScriptsDir, "session-start.mjs"),
+        legacySessionStart,
         `#!/usr/bin/env node\nimport "../skills/mb/scripts/session-start.mjs";\n`,
         "utf8"
       );
+      const pluginStamp = path.join(pluginDir, STAMP_NAME);
+      if (isSymlinkEntry(pluginStamp)) safeRemoveEntry(pluginStamp);
       fs.writeFileSync(
-        path.join(pluginDir, STAMP_NAME),
+        pluginStamp,
         `${JSON.stringify({ package: PKG.name, version: PKG.version, installedAt: new Date().toISOString() }, null, 2)}\n`,
         "utf8"
       );
@@ -268,12 +338,15 @@ export function installTargets({ homeDir, targets }) {
       const skillsDir = path.join(homeDir, ".pi", "agent", "skills");
       const extDir = path.join(homeDir, ".pi", "agent", "extensions");
       installGlobalSkillsPair(skillsDir);
+      if (isBrokenLink(extDir)) safeRemoveEntry(extDir);
       fs.mkdirSync(extDir, { recursive: true });
+      const piExtDest = path.join(extDir, "memory-bank.ts");
+      if (isSymlinkEntry(piExtDest)) safeRemoveEntry(piExtDest);
       fs.copyFileSync(
         path.join(REPO_ROOT, "adapters", "pi", "memory-bank.ts"),
-        path.join(extDir, "memory-bank.ts")
+        piExtDest
       );
-      report.push({ target, status: "installed", path: skillsDir, extension: path.join(extDir, "memory-bank.ts") });
+      report.push({ target, status: "installed", path: skillsDir, extension: piExtDest });
     } else if (target === "claude") {
       const claudeDir = path.join(homeDir, ".claude");
       const skillsDir = path.join(claudeDir, "skills");
@@ -300,18 +373,46 @@ export function installTargets({ homeDir, targets }) {
   };
 }
 
+function readJsonVersion(jsonPath) {
+  if (!fs.existsSync(jsonPath)) return null;
+  try {
+    const j = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    return typeof j?.version === "string" ? j.version : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStampVersion(dirPath) {
+  return readJsonVersion(path.join(dirPath, STAMP_NAME));
+}
+
 export function doctorTargets({ homeDir }) {
+  assertNonEmptyHomeDir(homeDir);
   const checks = [];
   const checkPair = (target, baseSkillsDir, extraChecks = {}) => {
-    const mbOk = fs.existsSync(path.join(baseSkillsDir, "mb", "SKILL.md")) &&
-      fs.existsSync(path.join(baseSkillsDir, "mb", "scripts", "mb.mjs"));
-    const gkOk = fs.existsSync(path.join(baseSkillsDir, "game-kit", "SKILL.md")) &&
-      fs.existsSync(path.join(baseSkillsDir, "game-kit", "scripts", "game-kit.mjs"));
+    const mbDir = path.join(baseSkillsDir, "mb");
+    const gkDir = path.join(baseSkillsDir, "game-kit");
+    const mbOk = fs.existsSync(path.join(mbDir, "SKILL.md")) &&
+      fs.existsSync(path.join(mbDir, "scripts", "mb.mjs"));
+    const gkOk = fs.existsSync(path.join(gkDir, "SKILL.md")) &&
+      fs.existsSync(path.join(gkDir, "scripts", "game-kit.mjs"));
+    const mbVersion = readStampVersion(mbDir);
+    const gameKitVersion = readStampVersion(gkDir);
+    const versionMatch =
+      mbVersion === PKG.version && gameKitVersion === PKG.version;
     checks.push({
       target,
-      healthy: mbOk && gkOk && Object.values(extraChecks).every(Boolean),
+      healthy:
+        mbOk &&
+        gkOk &&
+        versionMatch &&
+        Object.values(extraChecks).every(Boolean),
       mbSkill: mbOk,
       gameKitSkill: gkOk,
+      mbVersion,
+      gameKitVersion,
+      versionMatch,
       ...extraChecks,
       baseSkillsDir,
     });
@@ -319,9 +420,14 @@ export function doctorTargets({ homeDir }) {
 
   if (fs.existsSync(path.join(homeDir, ".gemini", "config"))) {
     const pDir = path.join(homeDir, ".gemini", "config", "plugins", "memory-bank");
+    const pluginJsonPath = path.join(pDir, "plugin.json");
+    const pluginJsonVersion = readJsonVersion(pluginJsonPath);
     checkPair("antigravity", path.join(pDir, "skills"), {
-      pluginJson: fs.existsSync(path.join(pDir, "plugin.json")),
+      pluginJson: fs.existsSync(pluginJsonPath),
       hooksJson: fs.existsSync(path.join(pDir, "hooks.json")),
+      pluginVersionMatch:
+        readStampVersion(pDir) === PKG.version &&
+        pluginJsonVersion === PKG.version,
     });
   }
   if (fs.existsSync(path.join(homeDir, ".dsh"))) {
@@ -377,6 +483,7 @@ export function doctorTargets({ homeDir }) {
 }
 
 export function uninstallTargets({ homeDir, targets }) {
+  assertNonEmptyHomeDir(homeDir);
   const removed = [];
   for (const t of targets) {
     if (t === "antigravity") {
@@ -439,19 +546,34 @@ export function uninstallTargets({ homeDir, targets }) {
   return { ok: true, homeDir, removed };
 }
 
+const CLI_BOOLEAN_FLAGS = new Set(["help"]);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
-    if (t.startsWith("--")) {
-      const k = t.slice(2);
-      const n = argv[i + 1];
-      if (!n || n.startsWith("--")) {
-        args[k] = true;
+    if (t === "-h") {
+      args.help = true;
+    } else if (t.startsWith("--")) {
+      const raw = t.slice(2);
+      const eqIdx = raw.indexOf("=");
+      if (eqIdx !== -1) {
+        const k = raw.slice(0, eqIdx);
+        const v = raw.slice(eqIdx + 1);
+        args[k] = CLI_BOOLEAN_FLAGS.has(k) ? v !== "false" && v !== "0" : v;
+      } else if (CLI_BOOLEAN_FLAGS.has(raw)) {
+        args[raw] = true;
       } else {
-        args[k] = n;
-        i++;
+        const n = argv[i + 1];
+        if (n === undefined || n.startsWith("-")) {
+          args[raw] = true;
+        } else {
+          args[raw] = n;
+          i++;
+        }
       }
+    } else if (t.startsWith("-") && t.length > 1) {
+      throw new Error(`Unknown option: ${t}`);
     } else {
       args._.push(t);
     }
@@ -459,11 +581,59 @@ function parseArgs(argv) {
   return args;
 }
 
+const ALLOWED_CLI_FLAGS = new Set(["home", "targets", "help"]);
+const KNOWN_COMMANDS = new Set([
+  "install",
+  "update",
+  "doctor",
+  "check",
+  "uninstall",
+  "remove",
+]);
+
 function cli() {
   const args = parseArgs(process.argv.slice(2));
-  const cmd = (args._[0] || "help").toLowerCase();
+  const unknownFlags = Object.keys(args).filter(
+    (k) => k !== "_" && !ALLOWED_CLI_FLAGS.has(k)
+  );
+  if (unknownFlags.length > 0) {
+    throw new Error(`Unknown option: --${unknownFlags[0]}`);
+  }
+  const cmd = args._.length === 0 ? "help" : String(args._[0]).toLowerCase();
+  const usage = `relay-kit v${PKG.version}
+Usage:
+  npx github:hxt9805/relay-kit install [--targets auto|all|antigravity,dsh,zcode,pi,claude,codex]
+  npx github:hxt9805/relay-kit doctor
+  npx github:hxt9805/relay-kit uninstall [--targets all|...]
+`;
+
+  if (args.help === true || cmd === "help" || cmd === "-h" || cmd === "--help") {
+    console.log(usage);
+    return;
+  }
+
+  if (!KNOWN_COMMANDS.has(cmd)) {
+    console.error(`Unknown command: "${args._[0]}"\n\n${usage}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (args._.length > 1) {
+    throw new Error(`Unexpected argument: "${args._[1]}"`);
+  }
+
+  if (args.home !== undefined) {
+    if (args.home === true || typeof args.home !== "string" || !args.home.trim()) {
+      throw new Error("--home requires a non-empty directory path");
+    }
+  }
+  if (args.targets !== undefined) {
+    if (args.targets === true || typeof args.targets !== "string" || !args.targets.trim()) {
+      throw new Error("--targets requires a non-empty value");
+    }
+  }
   const homeDir =
-    typeof args.home === "string" ? path.resolve(args.home) : os.homedir();
+    args.home !== undefined ? path.resolve(args.home) : os.homedir();
 
   if (cmd === "install" || cmd === "update") {
     const targets = resolveRequestedTargets(args.targets, homeDir);
@@ -480,23 +650,24 @@ function cli() {
   }
 
   if (cmd === "uninstall" || cmd === "remove") {
-    const targets = resolveRequestedTargets(args.targets || "all", homeDir);
+    const targets = resolveRequestedTargets(
+      args.targets !== undefined ? args.targets : "all",
+      homeDir
+    );
     const res = uninstallTargets({ homeDir, targets });
     console.log(JSON.stringify(res, null, 2));
     return;
   }
-
-  console.log(`relay-kit v${PKG.version}
-Usage:
-  npx github:hxt9805/relay-kit install [--targets auto|all|antigravity,dsh,zcode,pi,claude,codex]
-  npx github:hxt9805/relay-kit doctor
-  npx github:hxt9805/relay-kit uninstall [--targets all|...]
-`);
 }
 
 const isMain =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) &&
+  safeRealpath(process.argv[1]) === safeRealpath(fileURLToPath(import.meta.url));
 if (isMain) {
-  cli();
+  try {
+    cli();
+  } catch (err) {
+    console.error(err?.message || String(err));
+    process.exitCode = 1;
+  }
 }

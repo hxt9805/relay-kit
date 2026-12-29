@@ -9,45 +9,119 @@
  * - CLAUDE.md -> @AGENTS.md 1-line bridge (zero duplicate token bloat)
  * - Self-contained project skills (.agents/skills + .claude/skills): game-director, game-dev, design-relay
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
+const SUPPORTED_ENGINES = ["godot4", "unity", "web-game", "generic"];
 const PROJECT_SKILLS = ["game-director", "game-dev", "design-relay"];
 const STAMP_FILE = ".relay-kit-stamp.json";
 
 const GK_START = "<!-- game-kit:start -->";
 const GK_END = "<!-- game-kit:end -->";
 
-function detectEngine(projectDir) {
+export function detectEngine(projectDir) {
   if (fs.existsSync(path.join(projectDir, "project.godot"))) return "godot4";
-  if (fs.existsSync(path.join(projectDir, "ProjectSettings", "ProjectVersion.txt"))) return "unity";
+  if (fs.existsSync(path.join(projectDir, "ProjectSettings", "ProjectVersion.txt"))) {
+    return "unity";
+  }
+  try {
+    if (
+      fs.existsSync(projectDir) &&
+      fs.readdirSync(projectDir).some((f) => f.toLowerCase().endsWith(".uproject"))
+    ) {
+      return "generic";
+    }
+  } catch {}
   if (fs.existsSync(path.join(projectDir, "package.json"))) return "web-game";
   return "godot4";
 }
 
-function readKitVersion() {
-  const candidates = [
-    path.resolve(SKILL_ROOT, "..", "..", "package.json"),
-    path.resolve(SKILL_ROOT, ".relay-kit.json"),
+function readValidStamp(stampPath) {
+  if (!fs.existsSync(stampPath)) {
+    return { state: "missing", stamp: null };
+  }
+  try {
+    const j = JSON.parse(fs.readFileSync(stampPath, "utf8"));
+    if (
+      !j ||
+      typeof j !== "object" ||
+      Array.isArray(j) ||
+      j.managedBy !== "relay-kit"
+    ) {
+      return { state: "invalid", stamp: null };
+    }
+    return { state: "valid", stamp: j };
+  } catch {
+    return { state: "invalid", stamp: null };
+  }
+}
+
+function readSavedEngine(projectDir) {
+  const agentsPath = path.join(projectDir, "AGENTS.md");
+  if (fs.existsSync(agentsPath)) {
+    try {
+      const agentsText = fs.readFileSync(agentsPath, "utf8");
+      const sIdx = agentsText.indexOf(GK_START);
+      const eIdx = sIdx !== -1 ? agentsText.indexOf(GK_END, sIdx) : -1;
+      if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
+        const block = agentsText.slice(sIdx, eIdx);
+        const m = block.match(/Profile:\s*`([a-z0-9-]+)`/i);
+        if (m) {
+          const found = m[1].toLowerCase();
+          if (SUPPORTED_ENGINES.includes(found)) return found;
+        }
+      }
+    } catch {}
+  }
+  const containers = [
+    path.join(projectDir, ".agents", "skills"),
+    path.join(projectDir, ".claude", "skills"),
   ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      try {
-        const j = JSON.parse(fs.readFileSync(p, "utf8"));
-        if (j.version) return String(j.version);
-      } catch {}
+  for (const base of containers) {
+    for (const s of PROJECT_SKILLS) {
+      const { state, stamp } = readValidStamp(path.join(base, s, STAMP_FILE));
+      if (state === "valid" && typeof stamp.engine === "string") {
+        const found = stamp.engine.toLowerCase();
+        if (SUPPORTED_ENGINES.includes(found)) return found;
+      }
     }
   }
-  return "1.0.0";
+  return null;
+}
+
+function readKitVersion() {
+  const stampCandidate = path.resolve(SKILL_ROOT, ".relay-kit.json");
+  if (fs.existsSync(stampCandidate)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(stampCandidate, "utf8"));
+      if (j && j.version && (!j.package || j.package === "relay-kit")) {
+        return String(j.version);
+      }
+    } catch {}
+  }
+  const repoPkgCandidate = path.resolve(SKILL_ROOT, "..", "..", "package.json");
+  if (fs.existsSync(repoPkgCandidate)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(repoPkgCandidate, "utf8"));
+      if (j && j.name === "relay-kit" && j.version) {
+        return String(j.version);
+      }
+    } catch {}
+  }
+  return "1.1.0";
 }
 
 function loadEngineProfile(engine) {
-  const normalized = ["godot4", "unity", "web-game"].includes(engine)
-    ? engine
-    : "godot4";
+  const normalized = String(engine ?? "").trim().toLowerCase();
+  if (!SUPPORTED_ENGINES.includes(normalized)) {
+    throw new Error(
+      `Unsupported engine "${engine}". Supported: ${SUPPORTED_ENGINES.join(", ")}`
+    );
+  }
   const p = path.join(SKILL_ROOT, "profiles", `${normalized}.md`);
   return {
     engine: normalized,
@@ -88,7 +162,7 @@ function appendMarkedSection(existingText, block, startMarker, endMarker) {
     return `${block}\n`;
   }
   const sIdx = existingText.indexOf(startMarker);
-  const eIdx = existingText.indexOf(endMarker);
+  const eIdx = sIdx !== -1 ? existingText.indexOf(endMarker, sIdx) : -1;
   if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
     return `${existingText.slice(0, sIdx)}${block}${existingText.slice(eIdx + endMarker.length)}`;
   }
@@ -107,7 +181,74 @@ function ensureGitignoreEntries(projectDir, entries) {
   return true;
 }
 
+function resolveProjectDir(rawCwd) {
+  if (rawCwd === undefined) return path.resolve(process.cwd());
+  if (typeof rawCwd !== "string" || !rawCwd.trim()) {
+    throw new Error("--cwd requires a non-empty directory path");
+  }
+  return path.resolve(rawCwd);
+}
+
+function safeRealpath(p) {
+  try {
+    return typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
+  } catch {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  }
+}
+
+function pathExistsOrBrokenLink(p) {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSymlinkEntry(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isBrokenLink(p) {
+  try {
+    const st = fs.lstatSync(p);
+    return st.isSymbolicLink() && !fs.existsSync(p);
+  } catch {
+    return false;
+  }
+}
+
+function safeRemoveEntry(targetPath) {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      try {
+        fs.unlinkSync(targetPath);
+        return;
+      } catch {
+        fs.rmdirSync(targetPath);
+        return;
+      }
+    }
+    fs.rmSync(targetPath, { recursive: true, force: true });
+  } catch {}
+}
+
 function copyDirRecursive(src, dest) {
+  if (isSymlinkEntry(dest)) {
+    safeRemoveEntry(dest);
+  }
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, entry.name);
@@ -115,9 +256,77 @@ function copyDirRecursive(src, dest) {
     if (entry.isDirectory()) {
       copyDirRecursive(s, d);
     } else {
+      if (isSymlinkEntry(d)) {
+        safeRemoveEntry(d);
+      }
       fs.copyFileSync(s, d);
     }
   }
+}
+
+function normalizeForHash(buf) {
+  if (buf.includes(0)) return buf;
+  return Buffer.from(buf.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+}
+
+function computeDirContentHash(dirPath) {
+  if (!fs.existsSync(dirPath)) return null;
+  const entries = [];
+  const walk = (cur, relBase) => {
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, entry.name);
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        if (rel === STAMP_FILE) continue;
+        entries.push({ kind: "symlink", rel, full });
+      } else if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        if (rel === STAMP_FILE) continue;
+        entries.push({ kind: "file", rel, full });
+      }
+    }
+  };
+  walk(dirPath, "");
+  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+
+  const hash = crypto.createHash("sha256");
+  for (const item of entries) {
+    if (item.kind === "symlink") {
+      let target = "";
+      try {
+        target = fs.readlinkSync(item.full);
+      } catch {}
+      hash.update("symlink\0", "utf8");
+      hash.update(item.rel, "utf8");
+      hash.update("\0");
+      hash.update(target, "utf8");
+      hash.update("\0");
+    } else {
+      const data = normalizeForHash(fs.readFileSync(item.full));
+      hash.update(item.rel, "utf8");
+      hash.update("\0");
+      hash.update(String(data.length), "utf8");
+      hash.update("\0");
+      hash.update(data);
+      hash.update("\0");
+    }
+  }
+  return hash.digest("hex");
+}
+
+function hasAnyEjectedSkill(projectDir) {
+  const containers = [
+    path.join(projectDir, ".agents", "skills"),
+    path.join(projectDir, ".claude", "skills"),
+  ];
+  for (const base of containers) {
+    for (const s of PROJECT_SKILLS) {
+      const { state, stamp } = readValidStamp(path.join(base, s, STAMP_FILE));
+      if (state === "valid" && stamp.ejected === true) return true;
+    }
+  }
+  return false;
 }
 
 function installProjectSkills(projectDir, options = {}) {
@@ -127,6 +336,28 @@ function installProjectSkills(projectDir, options = {}) {
     path.join(projectDir, ".claude", "skills"),
   ];
   const results = [];
+  const legacyUpgraded = [];
+  const localModified = [];
+  const invalidStamps = [];
+
+  const ejectedSkills = new Set();
+  const customUnmanagedSkills = new Set();
+  for (const baseDir of containers) {
+    if (isBrokenLink(baseDir)) continue;
+    for (const skillName of PROJECT_SKILLS) {
+      const destDir = path.join(baseDir, skillName);
+      if (isBrokenLink(destDir)) continue;
+      const stampInfo = readValidStamp(path.join(destDir, STAMP_FILE));
+      if (stampInfo.state === "valid" && stampInfo.stamp.ejected === true) {
+        ejectedSkills.add(skillName);
+      } else if (
+        stampInfo.state === "missing" &&
+        fs.existsSync(path.join(destDir, "SKILL.md"))
+      ) {
+        customUnmanagedSkills.add(skillName);
+      }
+    }
+  }
 
   for (const baseDir of containers) {
     const relContainer = path.relative(projectDir, baseDir).split(path.sep).join("/");
@@ -135,42 +366,136 @@ function installProjectSkills(projectDir, options = {}) {
       const destDir = path.join(baseDir, skillName);
       const stampPath = path.join(destDir, STAMP_FILE);
       const skillMdPath = path.join(destDir, "SKILL.md");
+      const targetRel = `${relContainer}/${skillName}`;
+      let isLegacyUpgrade = false;
+      let recoveredBrokenLink = false;
 
-      if (fs.existsSync(skillMdPath) && !options.force) {
-        if (!fs.existsSync(stampPath)) {
-          results.push({
-            target: `${relContainer}/${skillName}`,
-            status: "skipped-custom-existing",
-          });
-          continue;
-        }
-        try {
-          const stamp = JSON.parse(fs.readFileSync(stampPath, "utf8"));
-          if (stamp.ejected) {
+      if (!options.force) {
+        const containerBroken = isBrokenLink(baseDir);
+        const destBroken = !containerBroken && isBrokenLink(destDir);
+        if (containerBroken || destBroken) {
+          if (ejectedSkills.has(skillName)) {
             results.push({
-              target: `${relContainer}/${skillName}`,
+              target: targetRel,
               status: "skipped-ejected",
             });
             continue;
           }
-        } catch {}
-        if (!options.update) {
-          results.push({
-            target: `${relContainer}/${skillName}`,
-            status: "unchanged",
-          });
-          continue;
+          if (customUnmanagedSkills.has(skillName)) {
+            results.push({
+              target: targetRel,
+              status: "skipped-custom-existing-sibling",
+            });
+            continue;
+          }
+          safeRemoveEntry(containerBroken ? baseDir : destDir);
+          recoveredBrokenLink = true;
+        } else {
+          const hasSkillMd = fs.existsSync(skillMdPath);
+          const stampInfo = readValidStamp(stampPath);
+
+          if (!hasSkillMd) {
+            if (stampInfo.state === "valid" && stampInfo.stamp.ejected) {
+              results.push({
+                target: targetRel,
+                status: "skipped-ejected",
+              });
+              continue;
+            }
+            if (stampInfo.state === "invalid") {
+              invalidStamps.push(targetRel);
+              results.push({
+                target: targetRel,
+                status: "skipped-invalid-stamp",
+              });
+              continue;
+            }
+            if (ejectedSkills.has(skillName)) {
+              results.push({
+                target: targetRel,
+                status: "skipped-ejected",
+              });
+              continue;
+            }
+            if (customUnmanagedSkills.has(skillName)) {
+              results.push({
+                target: targetRel,
+                status: "skipped-custom-existing-sibling",
+              });
+              continue;
+            }
+          } else {
+            if (stampInfo.state === "missing") {
+              results.push({
+                target: targetRel,
+                status: "skipped-custom-existing",
+              });
+              continue;
+            }
+            if (stampInfo.state === "invalid") {
+              invalidStamps.push(targetRel);
+              results.push({
+                target: targetRel,
+                status: "skipped-invalid-stamp",
+              });
+              continue;
+            }
+            const stamp = stampInfo.stamp;
+            if (stamp.ejected) {
+              results.push({
+                target: targetRel,
+                status: "skipped-ejected",
+              });
+              continue;
+            }
+            const hasRecordedHash =
+              typeof stamp.contentHash === "string" && stamp.contentHash.length > 0;
+            if (hasRecordedHash) {
+              const currentHash = computeDirContentHash(destDir);
+              if (currentHash !== stamp.contentHash) {
+                localModified.push(targetRel);
+                results.push({
+                  target: targetRel,
+                  status: "skipped-local-modified",
+                });
+                continue;
+              }
+            } else if (options.update) {
+              isLegacyUpgrade = true;
+            }
+            if (!options.update) {
+              results.push({
+                target: targetRel,
+                status: "unchanged",
+              });
+              continue;
+            }
+          }
         }
+      } else if (pathExistsOrBrokenLink(destDir)) {
+        safeRemoveEntry(destDir);
       }
 
+      if (isBrokenLink(baseDir)) {
+        safeRemoveEntry(baseDir);
+      }
+      if (isSymlinkEntry(destDir)) {
+        safeRemoveEntry(destDir);
+      }
       copyDirRecursive(srcDir, destDir);
+      const contentHash = computeDirContentHash(destDir);
+      if (isSymlinkEntry(stampPath)) {
+        safeRemoveEntry(stampPath);
+      }
       fs.writeFileSync(
         stampPath,
         `${JSON.stringify(
           {
             managedBy: "relay-kit",
             version,
+            ...(options.engine ? { engine: options.engine } : {}),
             ejected: false,
+            contentHash,
             updatedAt: new Date().toISOString(),
           },
           null,
@@ -178,13 +503,18 @@ function installProjectSkills(projectDir, options = {}) {
         )}\n`,
         "utf8"
       );
+      if (isLegacyUpgrade) {
+        legacyUpgraded.push(targetRel);
+      }
       results.push({
-        target: `${relContainer}/${skillName}`,
+        target: targetRel,
         status: options.update ? "updated" : "installed",
+        ...(isLegacyUpgrade ? { legacyStampUpgraded: true } : {}),
+        ...(recoveredBrokenLink ? { recoveredBrokenLink: true } : {}),
       });
     }
   }
-  return results;
+  return { results, legacyUpgraded, localModified, invalidStamps };
 }
 
 async function loadMbModule() {
@@ -193,7 +523,7 @@ async function loadMbModule() {
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) {
-      return import(pathToFileUrlHref(c));
+      return import(pathToFileURL(path.resolve(c)).href);
     }
   }
   throw new Error(
@@ -201,28 +531,29 @@ async function loadMbModule() {
   );
 }
 
-function pathToFileUrlHref(filePath) {
-  const resolved = path.resolve(filePath).replace(/\\/g, "/");
-  return resolved.startsWith("/") ? `file://${resolved}` : `file:///${resolved}`;
-}
-
 export async function initGameKit(options = {}) {
-  const projectDir = path.resolve(options.cwd || process.cwd());
-  const projectName = options.projectName || path.basename(projectDir);
-  const rawEngine = options.engine || detectEngine(projectDir);
+  const projectDir = resolveProjectDir(options.cwd);
+  const rawEngine =
+    options.engine !== undefined
+      ? options.engine
+      : readSavedEngine(projectDir) || detectEngine(projectDir);
   const { engine, body: engineBody } = loadEngineProfile(rawEngine);
+  const kitVersion = readKitVersion();
 
   const mb = await loadMbModule();
   const mbRes = mb.enableMemoryBank({
     cwd: projectDir,
     preset: "game",
-    projectName,
+    projectName: options.projectName,
     claudeBridge: options.claudeBridge !== false,
+    preserveDisabled: Boolean(options.update),
   });
+  const projectName = mbRes.config.projectName;
 
   // Ensure DESIGN_RELAY.md exists in CLEAR state (<= 12 lines)
   const relayPath = path.join(projectDir, "memory-bank", "DESIGN_RELAY.md");
   const createdDocs = [];
+  const docsSkipped = [];
   if (!fs.existsSync(relayPath)) {
     fs.writeFileSync(
       relayPath,
@@ -230,6 +561,8 @@ export async function initGameKit(options = {}) {
       "utf8"
     );
     createdDocs.push("memory-bank/DESIGN_RELAY.md");
+  } else {
+    docsSkipped.push("memory-bank/DESIGN_RELAY.md");
   }
 
   // Scaffold docs/design/00_DESIGN_SESSION_PROTOCOL.md & docs/ASSET_PIPELINE_SOP.md if missing
@@ -250,6 +583,8 @@ export async function initGameKit(options = {}) {
       .replaceAll("{{ENGINE_PROFILE}}", engine);
     fs.writeFileSync(protocolPath, tpl, "utf8");
     createdDocs.push("docs/design/00_DESIGN_SESSION_PROTOCOL.md");
+  } else {
+    docsSkipped.push("docs/design/00_DESIGN_SESSION_PROTOCOL.md");
   }
 
   const sopPath = path.join(projectDir, "docs", "ASSET_PIPELINE_SOP.md");
@@ -265,6 +600,8 @@ export async function initGameKit(options = {}) {
       .replaceAll("{{ENGINE_PROFILE_BODY}}", engineBody);
     fs.writeFileSync(sopPath, tpl, "utf8");
     createdDocs.push("docs/ASSET_PIPELINE_SOP.md");
+  } else {
+    docsSkipped.push("docs/ASSET_PIPELINE_SOP.md");
   }
 
   // Scaffold previs/ and .tmp/
@@ -284,8 +621,9 @@ export async function initGameKit(options = {}) {
   }
   ensureGitignoreEntries(projectDir, ["previs/*.mp4", ".tmp/"]);
 
-  // Append/update game-kit Auto-Triage block in AGENTS.md unless custom mode or existing unmanaged Auto-Triage
+  // Append/update game-kit Auto-Triage block in AGENTS.md unless custom mode, ejected project, or existing unmanaged Auto-Triage
   const agentsPath = path.join(projectDir, "AGENTS.md");
+  const projectIsEjected = hasAnyEjectedSkill(projectDir);
   let gameKitAgentsStatus = "skipped";
   if (mbRes.config.agentsMdMode !== "custom") {
     const currentAgents = fs.existsSync(agentsPath)
@@ -295,7 +633,9 @@ export async function initGameKit(options = {}) {
       !currentAgents.includes(GK_START) &&
       currentAgents.includes("Auto-Triage") &&
       currentAgents.includes("/game-director");
-    if (hasUnmanagedAutoTriage && !options.force) {
+    if (projectIsEjected && !options.force) {
+      gameKitAgentsStatus = "skipped-ejected";
+    } else if (hasUnmanagedAutoTriage && !options.force) {
       gameKitAgentsStatus = "skipped-existing-custom-triage";
     } else {
       const updated = appendMarkedSection(
@@ -309,48 +649,217 @@ export async function initGameKit(options = {}) {
     }
   }
 
-  const skillsResult = installProjectSkills(projectDir, {
+  const skillsOutcome = installProjectSkills(projectDir, {
     update: Boolean(options.update),
     force: Boolean(options.force),
+    engine,
   });
+
+  const notices = [];
+  if (options.update && docsSkipped.length > 0) {
+    notices.push(
+      `Existing project docs were skipped to preserve customizations (${docsSkipped.join(", ")}). Review updated v${kitVersion} templates manually if you want new protocol/SOP clauses.`
+    );
+  }
+  if (skillsOutcome.legacyUpgraded.length > 0) {
+    notices.push(
+      `Upgraded legacy v1.0.x stamp(s) without contentHash (${skillsOutcome.legacyUpgraded.join(", ")}) and recorded SHA-256 contentHash. Run "git diff" to inspect if you had un-ejected manual edits.`
+    );
+  }
+  if (skillsOutcome.localModified.length > 0) {
+    notices.push(
+      `Skipped locally modified skill(s) protected by contentHash (${skillsOutcome.localModified.join(", ")}). Run "eject" to mark as project-owned or pass "--force" to overwrite.`
+    );
+  }
+  if (skillsOutcome.invalidStamps.length > 0) {
+    notices.push(
+      `Skipped skill(s) with invalid or non-relay-kit stamp (${skillsOutcome.invalidStamps.join(", ")}). Inspect manually or pass "--force" to reset.`
+    );
+  }
+  if (gameKitAgentsStatus === "skipped-ejected") {
+    notices.push(
+      "Skipped updating AGENTS.md game-kit block because project skills are ejected (pass --force to overwrite)."
+    );
+  }
 
   return {
     ok: true,
+    kitVersion,
     projectDir,
     projectName,
     engine,
+    memoryBankEnabled: mbRes.config.enabled !== false,
     memoryBankCreated: mbRes.createdFiles,
     docsCreated: createdDocs,
+    docsSkipped,
     agentsMdGameKitBlock: gameKitAgentsStatus,
     claudeMdBridge: mbRes.claudeBridgeStatus,
-    projectSkills: skillsResult,
+    projectSkills: skillsOutcome.results,
+    notices,
   };
 }
 
 export function ejectGameKit(options = {}) {
-  const projectDir = path.resolve(options.cwd || process.cwd());
+  const projectDir = resolveProjectDir(options.cwd);
   const containers = [
     path.join(projectDir, ".agents", "skills"),
     path.join(projectDir, ".claude", "skills"),
   ];
   const ejected = [];
+  const skippedInvalid = [];
   for (const base of containers) {
     for (const s of PROJECT_SKILLS) {
       const stampPath = path.join(base, s, STAMP_FILE);
-      if (fs.existsSync(stampPath)) {
-        const j = JSON.parse(fs.readFileSync(stampPath, "utf8"));
+      const rel = path.relative(projectDir, path.join(base, s)).replace(/\\/g, "/");
+      const info = readValidStamp(stampPath);
+      if (info.state === "valid") {
+        const j = info.stamp;
         j.ejected = true;
         j.ejectedAt = new Date().toISOString();
+        if (isSymlinkEntry(stampPath)) {
+          safeRemoveEntry(stampPath);
+        }
         fs.writeFileSync(stampPath, `${JSON.stringify(j, null, 2)}\n`, "utf8");
-        ejected.push(path.relative(projectDir, path.join(base, s)).replace(/\\/g, "/"));
+        ejected.push(rel);
+      } else if (info.state === "invalid") {
+        skippedInvalid.push(rel);
       }
     }
   }
-  return { ok: true, projectDir, ejected };
+  return {
+    ok: true,
+    projectDir,
+    ejected,
+    ...(skippedInvalid.length > 0 ? { skippedInvalid } : {}),
+  };
+}
+
+function inspectSkillMirror(skillDir) {
+  if (isBrokenLink(skillDir) || isBrokenLink(path.dirname(skillDir))) {
+    return {
+      exists: false,
+      status: "broken-link",
+      version: null,
+      ejected: false,
+      localModified: false,
+      contentHash: null,
+    };
+  }
+  const skillMd = path.join(skillDir, "SKILL.md");
+  const stampPath = path.join(skillDir, STAMP_FILE);
+  const stampInfo = readValidStamp(stampPath);
+  if (!fs.existsSync(skillMd)) {
+    const ejected = stampInfo.state === "valid" && Boolean(stampInfo.stamp.ejected);
+    const version =
+      stampInfo.state === "valid" && typeof stampInfo.stamp.version === "string"
+        ? stampInfo.stamp.version
+        : null;
+    return {
+      exists: false,
+      status: ejected
+        ? "missing-ejected"
+        : stampInfo.state === "invalid"
+          ? "invalid-stamp"
+          : "missing",
+      version,
+      ejected,
+      localModified: false,
+      contentHash: null,
+    };
+  }
+  const actualHash = computeDirContentHash(skillDir);
+  if (stampInfo.state === "missing") {
+    return {
+      exists: true,
+      status: "custom-unmanaged",
+      version: null,
+      ejected: false,
+      localModified: false,
+      contentHash: actualHash,
+    };
+  }
+  if (stampInfo.state === "invalid") {
+    return {
+      exists: true,
+      status: "invalid-stamp",
+      version: null,
+      ejected: false,
+      localModified: false,
+      contentHash: actualHash,
+    };
+  }
+  const j = stampInfo.stamp;
+  const ejected = Boolean(j.ejected);
+  const version = typeof j.version === "string" ? j.version : null;
+  const recordedHash =
+    typeof j.contentHash === "string" && j.contentHash.length > 0
+      ? j.contentHash
+      : null;
+  const localModified = Boolean(recordedHash && actualHash !== recordedHash);
+  const status = ejected
+    ? "ejected"
+    : localModified
+      ? "local-modified"
+      : "managed";
+  return {
+    exists: true,
+    status,
+    version,
+    ejected,
+    localModified,
+    contentHash: actualHash,
+  };
+}
+
+function formatSkillSummary(agentsInfo, claudeInfo) {
+  if (!agentsInfo.exists && !claudeInfo.exists) {
+    if (agentsInfo.status !== claudeInfo.status) {
+      return `diverged (${agentsInfo.status} vs ${claudeInfo.status})`;
+    }
+    if (agentsInfo.version !== claudeInfo.version) {
+      return `diverged (${agentsInfo.status} v${agentsInfo.version || "?"} vs v${claudeInfo.version || "?"})`;
+    }
+    if (agentsInfo.status === "missing-ejected") {
+      return agentsInfo.version
+        ? `missing-ejected (v${agentsInfo.version})`
+        : "missing-ejected";
+    }
+    return agentsInfo.status;
+  }
+  if (!agentsInfo.exists) {
+    return `diverged (${agentsInfo.status}-in-agents vs ${claudeInfo.status})`;
+  }
+  if (!claudeInfo.exists) {
+    return `diverged (${agentsInfo.status} vs ${claudeInfo.status}-in-claude)`;
+  }
+  if (agentsInfo.status !== claudeInfo.status) {
+    return `diverged (${agentsInfo.status} vs ${claudeInfo.status})`;
+  }
+  if (agentsInfo.version !== claudeInfo.version) {
+    return `diverged (${agentsInfo.status} v${agentsInfo.version || "?"} vs v${claudeInfo.version || "?"})`;
+  }
+  if (agentsInfo.contentHash !== claudeInfo.contentHash) {
+    return `diverged (${agentsInfo.status} content-mismatch)`;
+  }
+  if (agentsInfo.status === "custom-unmanaged") return "custom-unmanaged";
+  if (agentsInfo.status === "ejected") {
+    return agentsInfo.version ? `ejected (v${agentsInfo.version})` : "ejected";
+  }
+  if (agentsInfo.status === "local-modified") {
+    return agentsInfo.version
+      ? `local-modified (v${agentsInfo.version})`
+      : "local-modified";
+  }
+  if (agentsInfo.status === "managed") {
+    return agentsInfo.version ? `managed (v${agentsInfo.version})` : "managed";
+  }
+  return agentsInfo.status;
 }
 
 export function statusGameKit(options = {}) {
-  const projectDir = path.resolve(options.cwd || process.cwd());
+  const projectDir = resolveProjectDir(options.cwd);
+  const detectedEngine = detectEngine(projectDir);
+  const savedEngine = readSavedEngine(projectDir);
   const protocolExists = fs.existsSync(
     path.join(projectDir, "docs", "design", "00_DESIGN_SESSION_PROTOCOL.md")
   );
@@ -361,46 +870,92 @@ export function statusGameKit(options = {}) {
     path.join(projectDir, "memory-bank", "DESIGN_RELAY.md")
   );
   const skills = {};
+  const skillDetails = {};
+  const mirrorDivergenceDetails = [];
+
   for (const s of PROJECT_SKILLS) {
-    const ag = path.join(projectDir, ".agents", "skills", s, "SKILL.md");
-    const stamp = path.join(projectDir, ".agents", "skills", s, STAMP_FILE);
-    let mode = "missing";
-    if (fs.existsSync(ag)) {
-      if (!fs.existsSync(stamp)) {
-        mode = "custom-unmanaged";
-      } else {
-        try {
-          const j = JSON.parse(fs.readFileSync(stamp, "utf8"));
-          mode = j.ejected ? `ejected (v${j.version})` : `managed (v${j.version})`;
-        } catch {
-          mode = "managed";
-        }
+    const agentsInfo = inspectSkillMirror(
+      path.join(projectDir, ".agents", "skills", s)
+    );
+    const claudeInfo = inspectSkillMirror(
+      path.join(projectDir, ".claude", "skills", s)
+    );
+    let divergenceReason = null;
+    if (agentsInfo.exists !== claudeInfo.exists) {
+      divergenceReason = "existence-mismatch";
+    } else if (!agentsInfo.exists && !claudeInfo.exists) {
+      if (agentsInfo.status !== claudeInfo.status) {
+        divergenceReason = "state-mismatch";
+      } else if (
+        agentsInfo.ejected !== claudeInfo.ejected ||
+        agentsInfo.version !== claudeInfo.version
+      ) {
+        divergenceReason = "metadata-mismatch";
       }
+    } else if (agentsInfo.contentHash !== claudeInfo.contentHash) {
+      divergenceReason = "content-mismatch";
+    } else if (
+      agentsInfo.status !== claudeInfo.status ||
+      agentsInfo.ejected !== claudeInfo.ejected ||
+      agentsInfo.version !== claudeInfo.version
+    ) {
+      divergenceReason = "metadata-mismatch";
     }
-    skills[s] = mode;
+    const diverged = divergenceReason !== null;
+    if (diverged) {
+      mirrorDivergenceDetails.push({
+        skill: s,
+        reason: divergenceReason,
+        agentsStatus: agentsInfo.status,
+        claudeStatus: claudeInfo.status,
+      });
+    }
+    skills[s] = formatSkillSummary(agentsInfo, claudeInfo);
+    skillDetails[s] = {
+      agents: agentsInfo,
+      claude: claudeInfo,
+      diverged,
+    };
   }
   return {
+    kitVersion: readKitVersion(),
     projectDir,
-    detectedEngine: detectEngine(projectDir),
+    engine: savedEngine || detectedEngine,
+    detectedEngine,
+    savedEngine,
     protocolExists,
     sopExists,
     relayExists,
     skills,
+    skillDetails,
+    skillMirrorsDiverged: mirrorDivergenceDetails.length > 0,
+    mirrorDivergenceDetails,
   };
 }
+
+const BOOLEAN_FLAGS = new Set(["force", "update", "no-claude-bridge"]);
 
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (t.startsWith("--")) {
-      const k = t.slice(2);
-      const n = argv[i + 1];
-      if (!n || n.startsWith("--")) {
-        args[k] = true;
+      const raw = t.slice(2);
+      const eqIdx = raw.indexOf("=");
+      if (eqIdx !== -1) {
+        const k = raw.slice(0, eqIdx);
+        const v = raw.slice(eqIdx + 1);
+        args[k] = BOOLEAN_FLAGS.has(k) ? v !== "false" && v !== "0" : v;
+      } else if (BOOLEAN_FLAGS.has(raw)) {
+        args[raw] = true;
       } else {
-        args[k] = n;
-        i++;
+        const n = argv[i + 1];
+        if (n === undefined || n.startsWith("--")) {
+          args[raw] = true;
+        } else {
+          args[raw] = n;
+          i++;
+        }
       }
     } else {
       args._.push(t);
@@ -412,9 +967,24 @@ function parseArgs(argv) {
 async function cli() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = (args._[0] || "status").toLowerCase();
+  if (args.cwd !== undefined) {
+    if (args.cwd === true || typeof args.cwd !== "string" || !args.cwd.trim()) {
+      throw new Error("--cwd requires a non-empty directory path");
+    }
+  }
+  if (args.name !== undefined) {
+    if (args.name === true || typeof args.name !== "string" || !args.name.trim()) {
+      throw new Error("--name requires a non-empty project name");
+    }
+  }
   const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
 
   if (cmd === "init" || cmd === "on" || cmd === "update") {
+    if (args.engine === true) {
+      throw new Error(
+        `--engine requires a value. Supported: ${SUPPORTED_ENGINES.join(", ")}`
+      );
+    }
     const res = await initGameKit({
       cwd,
       engine: typeof args.engine === "string" ? args.engine : undefined,
@@ -438,14 +1008,17 @@ async function cli() {
   }
 
   console.error(
-    "Usage: node game-kit.mjs <init|status|update|eject> [--engine godot4|unity|web-game] [--name <GameName>] [--cwd <dir>] [--force]"
+    "Usage: node game-kit.mjs <init|status|update|eject> [--engine godot4|unity|web-game|generic] [--name <GameName>] [--cwd <dir>] [--force]"
   );
   process.exitCode = 1;
 }
 
 const isMain =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) &&
+  safeRealpath(process.argv[1]) === safeRealpath(fileURLToPath(import.meta.url));
 if (isMain) {
-  cli();
+  cli().catch((err) => {
+    console.error(err?.message || String(err));
+    process.exitCode = 1;
+  });
 }

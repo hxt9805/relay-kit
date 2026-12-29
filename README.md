@@ -26,9 +26,9 @@ npx --yes github:hxt9805/relay-kit install
 2. **平时全局零污染，游戏项目 3 秒装配双窗流（`game-kit`）**：
    - 全局只注册 `/mb` 与 `/game-kit` 两个轻量按需开关技能，写普通 Web / 后端 / 脚本 / 写作项目时 **0 游戏规则干扰**；
    - 进入新游戏项目执行一次 `/game-kit init`，立即在该项目内装配：
-     - **`/game-director`**：`<= 260` 行恒定开机预算、100% 零业务代码只读锁、`0→1` 创世立项引导、3 关严苛评论家压测、去黑话标杆体感拆解；
+     - **`/game-director`**：`<= 260` 行恒定开机预算、100% 零业务代码只读锁、`0→1` 创世立项引导、3 关严苛评论家压测、区分灰盒验证期/质感交付期与 `[Pre-Flight Spike]` 边界；
      - **`/design-relay`**：聊到一半想换轻装新窗（或换另一个 AI 软件续聊）时，全量覆写生成 `<= 60` 行热交接棒 `memory-bank/DESIGN_RELAY.md`；
-     - **`/game-dev`**：双挡位施工（里程碑规格落地挡 + `<=3` 文件无歧义快修挡）、测试同步复位接口解耦、双轨回归全绿与诚实多模态视听品控门禁；
+     - **`/game-dev`**：双挡位施工 + `What/How` 边界、Tier 0/1/2 分级反作弊门禁、L1~L4 环境平滑降级（子代理/单窗/纯文本/无 GPU）与单验收项 3 轮硬熔断；
      - **零命令自动分诊（Auto-Triage）**：平时直接开口说话即可，AI 首轮只读预检影响面后自动挂入快修挡或踩刹车切入策划挡。
 
 ---
@@ -45,7 +45,7 @@ npx --yes github:hxt9805/relay-kit install
 - **实体自包含文件安装**：不依赖脆弱的本地目录软链，随便清理临时目录也永不断链；
 - **非破坏性 Hook 合并**：仅对开启了 `memory-bank` 的项目做零轮次 L0 状态卡开场注入，绝不覆盖现有的其他插件钩子。
 
-验证本机各工具安装健康度：
+验证本机各工具安装健康度与版本一致性（含 `mbVersion` / `gameKitVersion` 校核，立即捕获半升级目标）：
 
 ```bash
 npx --yes github:hxt9805/relay-kit doctor
@@ -80,14 +80,15 @@ npx skills add hxt9805/relay-kit
 /game-kit init
 ```
 
-*(支持自动识别或指定 `--engine godot4|unity|web-game`；若检测到老项目已有深度定制的实体同名技能，默认自动保护跳过、绝不覆盖。)*
+*(支持自动识别或指定 `--engine godot4|unity|web-game|generic`——含 Unreal `*.uproject` 自动识别为 `generic`，传入未知引擎名直接报错防误装；若检测到既有自定义同名技能或本地手改文件，通过 SHA-256 `contentHash` 自动保护跳过、绝不覆盖。)*
 
 装配完成后的日常研发循环：
 1. **直接打字说话**：`AGENTS.md` 自动分诊（`<=3` 文件明确小改直接快修验绿；涉及玩法分支或 `>3` 文件自动锁只读进策划推演）；
 2. **强制纯策划推演**：输入 `/game-director`；
 3. **半路换窗 / 换软件续聊**：输入 `/design-relay`，随后在任意工具开新窗敲 `/game-director` 秒接棒；
-4. **纯净新窗实装代码**：输入 `/game-dev`（自动从 `ACTIVE_CONTEXT.md` 读取刚封板的规格书路径直接施工）。
-5. **后期项目深度特化**：输入 `/game-kit eject` 即可将项目内三技能标记为独立魔改版，不再随通用更新覆盖。
+4. **纯净新窗实装代码**：输入 `/game-dev`（自动从 `ACTIVE_CONTEXT.md` 读取刚封板的规格书路径直接施工）；
+5. **安全升级与双镜像巡检**：运行 `/game-kit status` 检查 `.agents/skills` 与 `.claude/skills` 一致性，运行 `/game-kit update` 同步新模板（保留自定义 `projectName`、`engine`、`/mb off` 状态、既有文档及本地手改技能）；
+6. **后期项目深度特化**：输入 `/game-kit eject` 即可将项目三技能与 `AGENTS.md` `game-kit` 区块转为项目独立魔改版，不再被 `update` 覆盖（同时不破坏 `/mb` 托管）。
 
 ---
 

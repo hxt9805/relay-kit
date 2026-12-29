@@ -1,6 +1,6 @@
 {
   "name": "relay-kit",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Cross-agent O(1) anti-bloat Memory Bank (/mb) and Dual-Window Game Studio workflow (/game-kit) for Antigravity, DeepSeek Harness, ZCode, Pi Agent, Claude Code, and Codex.",
   "type": "module",
   "license": "MIT",
